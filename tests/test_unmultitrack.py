@@ -122,6 +122,33 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         self.assertNotIn("0:a?", command)
         self.assertNotIn("+faststart", command)
 
+    def test_build_demux_command_never_reads_the_callers_stdin(self):
+        command = self.module.build_demux_command(
+            ffmpeg=pathlib.Path("ffmpeg"),
+            input_path=pathlib.Path("input.mp4"),
+            video_position=0,
+            output_path=pathlib.Path("output.mp4"),
+        )
+        self.assertIn("-nostdin", command)
+
+    def test_failed_job_leaves_no_partial_track_and_keeps_finished_ones(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            done = pathlib.Path(folder) / "rec_v1.mp4"
+            partial = pathlib.Path(folder) / "rec_v2.mp4"
+            jobs = [mock.Mock(output_path=done, command=["ffmpeg", "one"], input_stream_index=0),
+                    mock.Mock(output_path=partial, command=["ffmpeg", "two"], input_stream_index=1)]
+
+            def run(command):
+                (done if command[1] == "one" else partial).write_bytes(b"data")
+                return mock.Mock(returncode=0 if command[1] == "one" else 1)
+
+            with mock.patch.object(self.module.subprocess, "run", side_effect=run):
+                self.assertEqual(1, self.module.run_jobs(jobs))
+            self.assertTrue(done.exists())
+            self.assertFalse(partial.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

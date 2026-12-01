@@ -174,6 +174,8 @@ def build_demux_command(
 ) -> list[str]:
     command = [
         str(ffmpeg),
+        # Otherwise ffmpeg reads the caller's stdin as keys, and a "q" ends a copy early.
+        "-nostdin",
         "-hide_banner",
         "-stats",
         "-y" if overwrite else "-n",
@@ -193,6 +195,27 @@ def build_demux_command(
 
     command.append(str(output_path))
     return command
+
+
+def run_jobs(jobs) -> int:
+    """Runs each ffmpeg copy in turn. A failed or interrupted one leaves no file behind:
+    a partial track under its final name looks complete, and a rerun would write _2 copies."""
+    for index, job in enumerate(jobs, start=1):
+        print(f"[{index}/{len(jobs)}] Stream #{job.input_stream_index} -> {job.output_path.name}")
+        existed = job.output_path.exists()
+        try:
+            result = subprocess.run(job.command)
+        except KeyboardInterrupt:
+            if not existed:
+                job.output_path.unlink(missing_ok=True)
+            print(f"Interrupted; removed the incomplete {job.output_path.name}", file=sys.stderr)
+            return 130
+        if result.returncode != 0:
+            if not existed:
+                job.output_path.unlink(missing_ok=True)
+                print(f"ffmpeg failed; removed the incomplete {job.output_path.name}", file=sys.stderr)
+            return result.returncode
+    return 0
 
 
 def build_output_plan(
@@ -315,11 +338,9 @@ def main(argv: list[str] | None = None) -> int:
         jobs[0].output_path.parent.mkdir(parents=True, exist_ok=True)
 
         print("")
-        for index, job in enumerate(jobs, start=1):
-            print(f"[{index}/{len(jobs)}] Stream #{job.input_stream_index} -> {job.output_path.name}")
-            result = subprocess.run(job.command)
-            if result.returncode != 0:
-                return result.returncode
+        returncode = run_jobs(jobs)
+        if returncode != 0:
+            return returncode
 
         print("")
         print("Done:")
